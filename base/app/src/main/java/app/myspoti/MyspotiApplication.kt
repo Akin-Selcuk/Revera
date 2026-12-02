@@ -43,6 +43,7 @@ class MyspotiApplication : Application() {
         app.myspoti.host.android.DiagnosticReport.headerExtras = {
             val all = com.music.spotui.extensions.Extensions.registry.value.extensions
             listOf("extensions" to (all.joinToString { "${it.id} ${it.version}${if (it.enabled) "" else " (off)"}" }.ifEmpty { "none" })) +
+                com.music.spotui.di.NativeAudio.diagnosticDetails() +
                 // The last plays through the extensions, newest first, masked (no query strings, headers or stored values).
                 com.music.spotui.extensions.Extensions.attempts.last().map { "play attempt" to it.summary() }
         }

@@ -443,6 +443,14 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     @Volatile private var lastEvent = ""
     private val ring = ArrayDeque<String>()
 
+    /** Kept independently of Logcat: system UI noise must not erase the engine's last failure. */
+    fun diagnosticDetails(): List<Pair<String, String>> =
+        listOf(
+            "native" to "enabled=$enabled available=$on mirror=$mirrors ${status()}",
+            "native state" to snapshot(),
+            "native skips" to "inFlight=$skipInFlight queued=${queuedSteps.get()}",
+        ) + synchronized(ring) { ring.toList().map { "native event" to it } }
+
     private fun log(line: String) {
         AppLog.d("native: $line")
         synchronized(ring) {
