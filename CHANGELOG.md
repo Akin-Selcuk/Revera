@@ -4,6 +4,8 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
+- **Search crash on Android 10–12L and TV**: metadata catalogue queries now use the compatible UTF-8 URL encoder. The previous Java overload only exists on Android 13+, causing `NoSuchMethodError` when searching on older devices.
+
 - **Native playback command freeze**: cancelling or timing out a command while a playback state report was in progress could leave the command queue locked permanently. Failed commands now release the queue even after cancellation.
 
 ## 1.1.0
