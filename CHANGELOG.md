@@ -4,6 +4,8 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
+- **Native playback command freeze**: cancelling or timing out a command while a playback state report was in progress could leave the command queue locked permanently. Failed commands now release the queue even after cancellation.
+
 ## 1.1.0
 
 - **YouTube Music account**: select YTM for Android Home, library and search, with compact shelves, speed dial, pins, liked music and playlist actions. Streams play through its web player with native controls, background playback and lyrics timed to the actual media position.

@@ -774,6 +774,38 @@ class SessionTest {
     }
 
     @Test
+    fun cancelled_command_during_state_report_does_not_block_later_commands() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false, seekTo = 0))
+        rig.engine.handlePlayerEvent(PlayerEvent.Playing(0))
+        rig.playFor(0, 29_500)
+        val commandGate = CompletableDeferred<Unit>()
+        rig.http.requestGates["/player/command/"] = commandGate
+        val skip = launch { rig.engine.skipNext() }
+        runCurrent()
+
+        // A progress report holds the state mutex while the command's HTTP request is cancelled.
+        val stateGate = CompletableDeferred<Unit>()
+        rig.http.gates["played_threshold_reached"] = stateGate
+        rig.env.now += 500
+        val update = launch { rig.engine.handlePlayerEvent(PlayerEvent.Position(30_000)) }
+        runCurrent()
+        assertFalse(update.isCompleted, "State report must hold the mutex during cancellation")
+        skip.cancel()
+        runCurrent()
+        stateGate.complete(Unit)
+        update.join()
+        skip.join()
+
+        rig.http.requestGates.clear()
+        val pause = launch { rig.engine.pause() }
+        runCurrent()
+        assertTrue(pause.isCompleted, "Cancelled skip must release the command queue even while a state report holds the mutex")
+        pause.cancel()
+    }
+
+    @Test
     fun unacknowledged_skip_command_unlocks_after_timeout() = runTest {
         val rig = playing(this)
         rig.engine.skipNext()

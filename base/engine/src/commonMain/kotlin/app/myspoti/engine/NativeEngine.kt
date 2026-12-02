@@ -6,6 +6,7 @@ package app.myspoti.engine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -481,9 +483,14 @@ class NativeEngine(
         } catch (t: Throwable) {
             val failed = sent
             if (failed != null) {
-                lock.withLock {
-                    pendingCommands.remove(failed)
-                    releaseCommandLockLocked(failed)
+                // A timed-out HTTP request is already cancelled. If a state report owns lock,
+                // a cancellable cleanup never acquires it and leaves commandLock held forever.
+                // Only local bookkeeping runs here; the original cancellation is rethrown below.
+                withContext(NonCancellable) {
+                    lock.withLock {
+                        pendingCommands.remove(failed)
+                        releaseCommandLockLocked(failed)
+                    }
                 }
             } else {
                 commandLock.unlock()
