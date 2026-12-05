@@ -53,6 +53,9 @@ import com.music.spotui.data.api.EditablePlaylists
 import com.music.spotui.data.api.SpotifySync
 import com.music.spotui.data.entity.SongsModel
 
+// the most a picker waits for its full list before showing the last one.
+private const val PICKER_LOAD_MS = 15_000L
+
 /**
  * "Add to another playlist": one tap copies the track into a playlist the user picks.
  *
@@ -80,7 +83,8 @@ fun AddToPlaylistSheet(
     var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         // Folders flattened: adding to a playlist does not need the folder tree.
-        playlists = EditablePlaylists.loadWithCovers()
+        // Bounded, as in the "Saved in" sheet: the last list shows rather than "Loading playlists" for long.
+        playlists = kotlinx.coroutines.withTimeoutOrNull(PICKER_LOAD_MS) { EditablePlaylists.loadWithCovers() } ?: playlists ?: emptyList()
     }
     // Filtered in one pass; accent-insensitive like the other "find" fields of the app.
     val shown = remember(playlists, query) {
