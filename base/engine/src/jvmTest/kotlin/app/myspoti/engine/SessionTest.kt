@@ -806,6 +806,47 @@ class SessionTest {
     }
 
     @Test
+    fun silent_dealer_disconnects_even_if_sends_still_succeed() = runTest {
+        val rig = Rig(backgroundScope)
+        val events = ArrayList<EngineEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
+        rig.sockets.socket.answerPings = false
+        rig.start()
+        runCurrent()
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(listOf("""{"type":"ping"}"""), rig.sockets.socket.sent)
+        assertFalse(events.any { it is EngineEvent.Disconnected })
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertTrue(events.any { it is EngineEvent.Failure && it.message == "dealer: pong timed out" })
+        assertEquals(1, events.count { it is EngineEvent.Disconnected })
+        val sent = rig.sockets.socket.sent.size
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(sent, rig.sockets.socket.sent.size)
+    }
+
+    @Test
+    fun dealer_pongs_are_read_while_a_state_report_waits_for_http() = runTest {
+        val rig = Rig(backgroundScope)
+        val events = ArrayList<EngineEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
+        rig.start()
+        val gate = CompletableDeferred<Unit>()
+        rig.http.gates["before_track_load"] = gate
+        rig.sockets.socket.incoming.send(rig.replaceState(2, paused = false, seekTo = 0))
+        runCurrent()
+        advanceTimeBy(80_001)
+        runCurrent()
+        assertEquals(2, rig.sockets.socket.sent.size)
+        assertFalse(events.any { it is EngineEvent.Disconnected })
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(events.any { it is EngineEvent.StateReported })
+    }
+
+    @Test
     fun cancelled_close_still_closes_the_socket_and_stops_keepalives() = runTest {
         val rig = playing(this)
         rig.http.requestGates["/track-playback/v1/devices/"] = CompletableDeferred()

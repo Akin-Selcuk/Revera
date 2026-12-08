@@ -291,6 +291,8 @@ listOf("debug", "release").forEach { buildType ->
                 val signedApk = apk.resolveSibling("${apk.nameWithoutExtension}.lineage.apk")
                 val signer = ProcessBuilder(
                     apksigner.absolutePath,
+                    "-JXmx256m",
+                    "-JXX:ActiveProcessorCount=2",
                     "sign",
                     "--ks", debugKs.absolutePath,
                     "--ks-key-alias", "androiddebugkey",

@@ -51,10 +51,14 @@ class FakeTokens : TokenSource {
 }
 
 class FakeSocket : WebSocketConnection {
+    var answerPings = true
     val incoming = Channel<String>(Channel.UNLIMITED)
     val sent = ArrayList<String>()
     override suspend fun receive(): String? = incoming.receiveCatching().getOrNull()
-    override suspend fun send(text: String) { sent += text }
+    override suspend fun send(text: String) {
+        sent += text
+        if (answerPings && text == """{"type":"ping"}""") incoming.trySend("""{"type":"pong"}""")
+    }
     override fun close() { incoming.close() }
 }
 

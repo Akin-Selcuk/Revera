@@ -10,8 +10,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
@@ -266,7 +268,6 @@ class NativeEngine(
             }
         }
         jobs += scope.launch { readDealer(ws) }
-        jobs += scope.launch { while (true) { delay(30_000); runCatching { ws.send("""{"type":"ping"}""") } } }
 
         val correlation = tokens.clientToken().deviceId
         val reg = sp.send(
@@ -338,12 +339,54 @@ class NativeEngine(
         }
     }
 
-    private suspend fun readDealer(ws: WebSocketConnection) {
-        while (true) {
-            val text = ws.receive() ?: break
-            runCatching { handleDealerFrame(text) }.onFailure { emit(EngineEvent.Failure("dealer: ${it.message}")) }
+    private suspend fun readDealer(ws: WebSocketConnection) = coroutineScope {
+        val commands = Channel<String>(Channel.UNLIMITED)
+        val pongs = Channel<Unit>(Channel.CONFLATED)
+        // State application can wait for HTTP/licensing under lock. Keep reading pongs while
+        // that happens, otherwise a slow report looks like a dead dealer connection.
+        val apply = launch {
+            for (text in commands) {
+                try {
+                    handleDealerFrame(text)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emit(EngineEvent.Failure("dealer: ${e.message}"))
+                }
+            }
         }
-        emit(EngineEvent.Disconnected)
+        val heartbeat = launch {
+            while (true) {
+                delay(30_000)
+                // A stale/unsolicited pong must not acknowledge the next ping.
+                while (pongs.tryReceive().isSuccess) { }
+                try {
+                    ws.send("""{"type":"ping"}""")
+                    if (withTimeoutOrNull(10_000) { pongs.receive(); true } == true) continue
+                    emit(EngineEvent.Failure("dealer: pong timed out"))
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emit(EngineEvent.Failure("dealer: ping failed: ${e.message}"))
+                }
+                ws.close()
+                break
+            }
+        }
+        try {
+            while (true) {
+                val text = ws.receive() ?: break
+                val frame = runCatching { EngineJson.decodeFromString(DealerFrame.serializer(), text) }.getOrNull()
+                if (frame?.type == "pong") pongs.trySend(Unit) else commands.send(text)
+            }
+        } finally {
+            heartbeat.cancel()
+            apply.cancel()
+            commands.close()
+            pongs.close()
+            ws.close()
+            if (currentCoroutineContext().isActive) emit(EngineEvent.Disconnected)
+        }
     }
 
     // ---------------------------------------------------------------- user commands
