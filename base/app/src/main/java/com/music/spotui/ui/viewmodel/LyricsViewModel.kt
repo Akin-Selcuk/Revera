@@ -34,7 +34,7 @@ class LyricsViewModel constructor() : ViewModel() {
         /** How many consecutive lines one share takes (Spotify's own card takes five). */
         const val MAX_SHARED_LINES = 6
 
-        /** Whether [source] is [target]'s language, regions apart: nothing to translate then. */
+        /** Whether [source] is [target]'s language, regions apart. */
         fun sameLanguage(source: String?, target: String): Boolean =
             source?.substringBefore('-')
                 ?.equals(target.substringBefore('-'), ignoreCase = true) == true
@@ -222,23 +222,8 @@ class LyricsViewModel constructor() : ViewModel() {
                 }
                 return@launch
             }
-            val detectedLanguage = cur.sourceLanguage
-                ?: LyricTranslate.detectLanguage(lines, targetLang)
-            if (detectedLanguage != null) {
-                val matchesTarget = sameLanguage(detectedLanguage, targetLang)
-                withContext(Dispatchers.Main) {
-                    val latest = _state.value as? State.Loaded ?: return@withContext
-                    if (latest.lyrics == cur.lyrics) {
-                        _state.value = latest.copy(
-                            translationChecked = true,
-                            sourceLanguage = detectedLanguage,
-                            translating = !matchesTarget,
-                            translationRequested = latest.translationRequested && !matchesTarget,
-                        )
-                    }
-                }
-                if (matchesTarget) return@launch
-            }
+            // A song-level language (or an English intro) cannot rule out foreign lines.
+            // Always honour the request, even when the dominant language matches the target.
             val result = LyricTranslate.translateLines(lines, targetLang)
             withContext(Dispatchers.Main) {
                 val latest = _state.value as? State.Loaded ?: return@withContext
@@ -259,8 +244,7 @@ class LyricsViewModel constructor() : ViewModel() {
                 _state.value = latest.copy(
                     translating = false,
                     translationChecked = true,
-                    showTranslation = latest.translationRequested &&
-                        !sameLanguage(result.sourceLanguage, targetLang),
+                    showTranslation = latest.translationRequested,
                     translationRequested = false,
                     translations = result.lines,
                     translationLanguage = targetLang,
