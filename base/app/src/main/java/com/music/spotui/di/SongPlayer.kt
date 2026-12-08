@@ -98,6 +98,13 @@ object SongPlayer {
     private const val AD_SHOW_AFTER_MS = 2_000L
     /** After a local file starts, engine states this recent still predate the pause. */
     private const val LOCAL_GRACE_MS = 2500L
+   
+    /**
+     * After the Spotify page (re)loaded, its states are the session restored, not a command from
+     * another device: the local player is not stopped for them (see engineWhileLocal).
+     */
+    private const val PAGE_TAKEOVER_GRACE_MS = 10_000L
+    
     /** An answered command's state reaches the app within this (see [reconcile]). */
     private const val COMMAND_SETTLE_MS = 1_500L
     /** A hold's end is checked this long after it, so the hold is over by then (see [reconcile]). */
@@ -350,6 +357,7 @@ object SongPlayer {
         scope.launch {
             api.ready.collect { ready ->
                 if (!ready) return@collect
+                pageReadyAt = SystemClock.elapsedRealtime()
                 likeCheckFailedAt.clear()
                 refreshCurrentLiked()
                 val retry = synchronized(pendingLibraryUris) {
@@ -1044,8 +1052,13 @@ object SongPlayer {
             MixedPlaylistQueue.toEngineQueue()?.let { _queue.value = it }
             return@post
         }
+        // Nothing to put back (the page has not reported yet, its session ended) or the saved
+        // session's queue is still the one on screen with Spotify reporting an empty one:
+        // the queue shown stays rather than being wiped (reported: the queue disappeared).
+        val q = apiQueue
+        if (q == null || (restoredQueuePending && q.current == null && q.queued.isEmpty() && q.nextUp.isEmpty())) return@post
         _queue.value = EngineQueue()
-        applyQueue(apiQueue)
+        applyQueue(q)
     }
 
     /**
@@ -4138,6 +4151,8 @@ object SongPlayer {
     }
 
     private var localStartedAt = 0L
+    /** When the Spotify page last reported ready ([api.ready]): its first states after a reload are not takeovers. */
+    @Volatile private var pageReadyAt = 0L
     /** What the engine played when the local file started (to tell a pause that did not take from a takeover). */
     private var engineUriBeforeLocal = ""
     private var engineRepaused = false
@@ -4159,6 +4174,15 @@ object SongPlayer {
         if (api.player.localMute) return true
         // The page's last states from before the pause reached it.
         if (SystemClock.elapsedRealtime() - localStartedAt < LOCAL_GRACE_MS) return true
+        // The page just (re)loaded, often on a reconnect: its restored session reports playing
+        // while the local player is what the user hears. Paused again, never taken for another
+        // device's command (which stopped the local player and dropped its queue, reported).
+        // Not when another device is active: pausing the page would pause that device.
+        if (_activeDevice.value == null && SystemClock.elapsedRealtime() - pageReadyAt < PAGE_TAKEOVER_GRACE_MS) {
+            Log.i(TAG, "page just loaded: pausing it again under the local file")
+            command { api.player.pause() }
+            return true
+        }
         if (s.item?.uri == engineUriBeforeLocal && !engineRepaused) {
             engineRepaused = true
             Log.i(TAG, "engine still playing under a local file: pausing it again")

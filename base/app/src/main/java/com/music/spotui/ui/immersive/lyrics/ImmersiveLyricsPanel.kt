@@ -236,7 +236,7 @@ fun ImmersiveLyricsPanel(
                     }
                     // Expand the panel, then romanization when present and the Classic screen's translation,
                     // with its language setting and its service: the lyrics are only sent when it is
-                    // tapped, including songs with lines in multiple languages.
+                    // tapped, including songs with verses in several languages.
                     if (controlsVisible) {
                         val layoutDirection = LocalLayoutDirection.current
                         Column(

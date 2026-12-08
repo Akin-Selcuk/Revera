@@ -69,6 +69,9 @@ import kotlinx.coroutines.withContext
 
 private val SpotifyGreen: Color get() = com.music.spotui.ui.theme.AppAccent
 
+// the most a picker waits for its full list before showing the last one (or the quick one).
+private const val PICKER_LOAD_MS = 15_000L
+
 /**
  * Spotify's "Saved in" sheet: Liked Songs plus every user playlist, each row
  * toggling the track in/out of it (mirrored to the real Spotify account), and a
@@ -101,8 +104,9 @@ fun SavedInSheet(
     LaunchedEffect(folder?.first) {
         // Only playlists the user can change (theirs and collaborative ones), level by level: the
         // last list of the level at once, read again behind it.
+        // Bounded: a slow page never leaves the sheet on "Loading playlists" (reported), the last list, or the quick one, is shown.
         playlists = com.music.spotui.data.api.EditablePlaylists.cachedLevel(folder?.first)
-        playlists = com.music.spotui.data.api.EditablePlaylists.level(folder?.first)
+        playlists = kotlinx.coroutines.withTimeoutOrNull(PICKER_LOAD_MS) { com.music.spotui.data.api.EditablePlaylists.level(folder?.first) } ?: playlists ?: com.music.spotui.data.api.EditablePlaylists.load()
     }
     androidx.activity.compose.BackHandler(enabled = folders.isNotEmpty()) { folders.removeAt(folders.lastIndex) }
 

@@ -12,98 +12,57 @@ object LyricTranslate {
 
     data class Result(val lines: List<String>, val sourceLanguage: String?)
 
-    fun detectLanguage(lines: List<String>, targetLang: String): String? {
-        val sample = lines.asSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && it != "♪" }
-            .take(3)
-            .joinToString("\n")
-        if (sample.isBlank()) return null
-        return translateText(sample, targetLang)?.sourceLanguage
-    }
+    fun translateLines(lines: List<String>, targetLang: String): Result? =
+        translateLines(lines, targetLang, ::translateText)
 
-    fun translateLines(lines: List<String>, targetLang: String): Result? {
-        val parts = lines.flatMapIndexed { i, line -> parts(i, line) }
-        val replacements = mutableMapOf<Part, String>()
-        val languages = mutableSetOf<String>()
-        for (group in parts.groupBy { it.script }.values) {
-            // Refrains need one translation; keep GET URLs bounded even for long lyrics.
-            val unique = group.map { it.text }.distinct()
-            val translated = mutableMapOf<String, String>()
-            val batches = mutableListOf<MutableList<String>>()
-            var size = 0
-            for (text in unique) {
-                val encoded = java.net.URLEncoder.encode(text, "UTF-8").length + 3
-                if (batches.isEmpty() || size + encoded > 6000) {
-                    batches.add(mutableListOf())
-                    size = 0
+    internal fun translateLines(
+        lines: List<String>, targetLang: String, request: (String, String) -> Response?,
+    ): Result? {
+        if (lines.isEmpty()) return Result(emptyList(), null)
+        // Google's auto detection can classify the whole song as Russian and echo its English
+        // verses unchanged. Keep Cyrillic locally and translate the other fragments in one batch.
+        if (translatorTag(targetLang) == "ru" && lines.any { CYRILLIC.containsMatchIn(it) }) {
+            val spans = lines.map { line ->
+                NON_CYRILLIC.findAll(line).mapNotNull { match ->
+                    val start = match.value.indexOfFirst { it.isLetter() }
+                    val end = match.value.indexOfLast { it.isLetter() }
+                    if (start < 0) null else (match.range.first + start)..(match.range.first + end)
+                }.toList()
+            }
+            val fragments = lines.indices.flatMap { i -> spans[i].map { lines[i].substring(it) } }.distinct()
+            if (fragments.isEmpty()) return Result(lines, "ru")
+            val response = request(fragments.joinToString("\n"), targetLang) ?: return null
+            val translated = response.text.trimEnd('\r', '\n').split("\n").map { it.trim() }
+            // A response with lost boundaries cannot be safely placed under timed lyric lines.
+            if (translated.size != fragments.size || translated.any { it.isBlank() }) return null
+            val byFragment = fragments.zip(translated).toMap()
+            return Result(lines.mapIndexed { i, line ->
+                val result = StringBuilder(line)
+                for (span in spans[i].asReversed()) {
+                    result.replace(span.first, span.last + 1, byFragment.getValue(line.substring(span)))
                 }
-                batches.last().add(text)
-                size += encoded
-            }
-            for (batch in batches) {
-                val reply = translateText(batch.joinToString("\n"), targetLang) ?: return null
-                reply.sourceLanguage?.let { languages.add(it) }
-                val output = reply.text.trimEnd('\r', '\n').split('\n').map { it.trim() }
-                // Never shift translations onto the wrong lyric or silently substitute originals.
-                if (output.size != batch.size || output.any { it.isBlank() }) return null
-                batch.zip(output).forEach { (source, target) -> translated[source] = target }
-            }
-            group.forEach { replacements[it] = translated.getValue(it.text) }
+                result.toString()
+            }, response.sourceLanguage)
         }
-        val byLine = parts.groupBy { it.line }
-        val output = lines.mapIndexed { i, line ->
-            if (line.isBlank() || line.trim() == "♪") ""
-            else buildString {
-                var cursor = 0
-                for (part in byLine[i].orEmpty()) {
-                    append(line.substring(cursor, part.start))
-                    append(replacements.getValue(part))
-                    cursor = part.end
-                }
-                append(line.substring(cursor))
-            }.trim()
-        }
-        return Result(output, languages.singleOrNull())
+        val idx = lines.indices.filter { lines[it].isNotBlank() && lines[it].trim() != "♪" }
+        if (idx.isEmpty()) return Result(lines.map { "" }, null)
+        val response = request(idx.joinToString("\n") { lines[it].trim() }, targetLang) ?: return null
+        val parts = response.text.trimEnd('\r', '\n').split("\n").map { it.trim() }
+        if (parts.size != idx.size || parts.any { it.isBlank() }) return null
+        val out = MutableList(lines.size) { "" }
+        idx.forEachIndexed { j, lineIdx -> out[lineIdx] = parts[j] }
+        return Result(out, response.sourceLanguage)
     }
 
-    private data class Response(val text: String, val sourceLanguage: String?)
-    private data class Part(val line: Int, val start: Int, val end: Int, val script: String, val text: String)
+    internal fun hasChanges(original: List<String>, translated: List<String>): Boolean =
+        original.size == translated.size && original.indices.any { i ->
+            original[i].trim().let { it.isNotEmpty() && it != "♪" &&
+                translated[i].isNotBlank() && it != translated[i].trim() }
+        }
 
-    private fun parts(lineIndex: Int, line: String): List<Part> {
-        if (line.isBlank() || line.trim() == "♪") return emptyList()
-        val out = mutableListOf<Part>()
-        var start = 0
-        var script: String? = null
-        fun add(end: Int) {
-            val raw = line.substring(start, end)
-            val text = raw.trim()
-            if (text.isNotEmpty()) {
-                val leading = raw.length - raw.trimStart().length
-                out.add(Part(lineIndex, start + leading, start + leading + text.length, script ?: "COMMON", text))
-            }
-        }
-        var offset = 0
-        while (offset < line.length) {
-            val cp = line.codePointAt(offset)
-            val unicode = Character.UnicodeScript.of(cp)
-            val next = when (unicode) {
-                Character.UnicodeScript.COMMON, Character.UnicodeScript.INHERITED -> null
-                // Japanese kanji and kana belong in one phrase, as do Korean hanja and hangul.
-                Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA,
-                Character.UnicodeScript.KATAKANA, Character.UnicodeScript.HANGUL -> "CJK"
-                else -> unicode.name
-            }
-            if (next != null && script != null && next != script) {
-                add(offset)
-                start = offset
-            }
-            if (next != null) script = next
-            offset += Character.charCount(cp)
-        }
-        add(line.length)
-        return out
-    }
+    private val CYRILLIC = Regex("\\p{IsCyrillic}")
+    private val NON_CYRILLIC = Regex("[^\\p{IsCyrillic}]+")
+    internal data class Response(val text: String, val sourceLanguage: String?)
 
     /**
      * The target as the translator names it: the app's languages carry regions ("pt-BR", "fr-CA",

@@ -63,7 +63,7 @@ data class Lyrics(
     /**
      * The source's translations when they are in [targetLang] (language tags compared by their
      * first part), one per line (null: this line has none), else null: then a machine translation
-     * is the way. The song language may only describe the dominant language of mixed lyrics.
+     * is the way. The song may contain several languages.
      */
     fun translationsFor(targetLang: String): List<String?>? {
         if (!sameLanguage(translationLanguage, targetLang)) return null

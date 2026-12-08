@@ -683,7 +683,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * still while the state is that device's. Judged on the element too, as the active flag is read
      * every few seconds and lags a transfer to this phone (whose element then moves).
      */
-    internal val remoteActive: Boolean get() = lastMedia?.let { it.active == false && it.paused } == true &&
+    internal val remoteActive: Boolean get() = lastMedia?.let { it.paused && (it.remote ?: (it.active == false)) } == true &&
         // The native engine is the device that plays: the page sees it as another one, it is this phone.
         audio?.takeIf { it.on && !mirroring }?.holdsPlayback != true
 
@@ -731,6 +731,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         /** What the page player itself is set to; null when the page did not say. */
         val playerVolume: Double?,
         val active: Boolean?,
+        /** An active non-local device, distinct from an empty Connect list; null on older bridges. */
+        val remote: Boolean?,
         /** HTMLMediaElement readyState / networkState and its error, for the log only (a stall's "why"). */
         val readyState: Int = -1,
         val networkState: Int = -1,
@@ -739,7 +741,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         val keys: Int = -1,
         val keyWaits: Int = -1,
     ) {
-        fun describe() = "paused=$paused muted=$muted volume=$level own=$own t=${"%.1f".format(time)} ready=$readyState net=$networkState error=${error ?: "none"} keys=$keys keyWaits=$keyWaits active=$active"
+        fun describe() = "paused=$paused muted=$muted volume=$level own=$own t=${"%.1f".format(time)} ready=$readyState net=$networkState error=${error ?: "none"} keys=$keys keyWaits=$keyWaits active=$active remote=$remote"
     }
 
     private suspend fun readMedia(requirePauseEvidence: Boolean = false): Media? {
@@ -757,6 +759,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             // The device list is read at most every few seconds in the page: what it did not
             // answer this time is what it answered last time.
             active = p("active")?.booleanOrNull ?: lastMedia?.active,
+            remote = p("remote")?.booleanOrNull ?: lastMedia?.remote,
             readyState = p("readyState")?.intOrNull ?: -1,
             networkState = p("networkState")?.intOrNull ?: -1,
             error = p("error")?.contentOrNull?.takeIf { it != "null" },
@@ -2078,20 +2081,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             watchSkip(movedAt, from)
             return
         }
-        watchSkip(movedAt, from)
-        // Reported (Pixel 8, beta.8): the page answers "ok" to the skip and stays on the song, so
-        // the tap only dimmed the sound for a second. Still on it a moment later: the song the
-        // skip pointed at is asked for by name.
-        if (sent != null) scope.launch {
-            delay(NEXT_LOST_MS)
-            val i = liveIntent()
-            if (i == null || i !== sent || skipsHeld || pausedByUser || remoteActive) return@launch
-            val now = lastTrackState?.item?.uri
-            if (now != null && now == i.from) {
-                bridge.logger?.invoke("skip lost by the page: playing ${i.item.name}")
-                runCatching { replaySkip() }
-            }
-        }
+        watchSkip(movedAt, from, sent)
     }
 
     /**
@@ -2103,14 +2093,19 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * reloaded and plays on. Any later move of the user, a pause, an ad, or another device
      * playing ends the watch. [from]: the song skipped from, null when the skip had no song after it.
      */
-    private fun watchSkip(movedAt: Long, from: Uri?) {
+    private fun watchSkip(movedAt: Long, from: Uri?, sent: Intent? = null) {
         if (from == null) return
         scope.launch {
-            delay(SKIP_WATCH_MS)
-            var held = 0L
-            while (skipsHeld && held < SKIP_HELD_MAX_MS && userMoveAt == movedAt) { delay(1_000); held += 1_000 }
+            if (sent != null) delay(NEXT_LOST_MS)
+            val retryEarly = sent != null && liveIntent() === sent && !skipsHeld &&
+                !remoteControl && lastTrackState?.item?.uri == from && skipStuck(movedAt, from)
+            if (!retryEarly) {
+                delay(if (sent == null) SKIP_WATCH_MS else SKIP_WATCH_MS - NEXT_LOST_MS)
+                var held = 0L
+                while (skipsHeld && held < SKIP_HELD_MAX_MS && userMoveAt == movedAt) { delay(1_000); held += 1_000 }
+            }
             if (!skipStuck(movedAt, from)) return@launch
-            bridge.logger?.invoke("skip stuck: still on the same song after ${SKIP_WATCH_MS / 1000} s, playing the next one by name")
+            bridge.logger?.invoke("skip stuck: still on the same song, playing the next one by name")
             runCatching { replaySkip() }.onFailure { bridge.logger?.invoke("skip replay failed: ${it.message}") }
             delay(SKIP_REPLAY_MS)
             if (!skipStuck(movedAt, from)) return@launch

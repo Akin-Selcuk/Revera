@@ -174,6 +174,10 @@ object MixedPlaylistQueue {
         val repeatMode = SongPlayer.repeatMode.value
         val next = if (forward) p.stepForward(repeatMode) else p.stepBackward(repeatMode)
         if (next == null) {
+            if (!forward) {
+                SongPlayer.seekTo(0L)
+                return false
+            }
             clear()
             return false
         }

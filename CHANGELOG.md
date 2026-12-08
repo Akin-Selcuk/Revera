@@ -4,15 +4,30 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
-- **Lossless only on Wi-Fi**: an optional playback switch in Classic and Immersive limits extension streaming to known compressed formats outside Wi-Fi, with Spotify fallback. Cached answers are checked again and the active extension stream is reopened when Wi-Fi disconnects. Local downloads are unaffected.
-
 - **Playback diagnostics**: exported reports include native engine state, pending skips and its last 400 in-memory log entries, passed through the report's existing masking.
-
-- **Search crash on Android 10–12L and TV**: metadata catalogue queries now use the compatible UTF-8 URL encoder. The previous Java overload only exists on Android 13+, causing `NoSuchMethodError` when searching on older devices.
 
 - **Native playback command freeze**: cancelling or timing out a command while a playback state report was in progress could leave the command queue locked permanently. Failed commands now release the queue even after cancellation.
 
-## 1.1.0
+- **Mixed-language lyrics**: translation stays available when the song’s overall language matches the target. For Russian translations of mixed-script songs, foreign fragments are sent in one batch and placed back into the original lines; repeated fragments are reused. Other targets use one request for the whole text. Neither path sends separate language-detection or per-line requests. Unchanged responses show a toast instead of activating the translation button. Matching translations supplied by the lyrics source remain usable.
+
+## 1.1.0-beta.2
+
+Changes since beta1, published on December 1, 2026 at 19:44 (Krasnoyarsk time).
+
+- **Spotify Resume after a lost session**: an empty Connect device list no longer counts as remote playback. With native playback enabled, Play returns to the native engine instead of timing out while resuming an empty Web Player session. Playback on a real remote device stays remote.
+- **Spotify playback recovery**: a failed native stream no longer claims it is still playing. When the Web Player acknowledges Next without moving, Revera retries the intended track once before reloading the player.
+- **YouTube Music pauses**: dismiss the inactivity confirmation and resume playback when it interrupts a listening session. A deliberate user pause stays paused.
+- **Queue and playlists**: keep the mixed queue when reconnecting after going offline, prevent the queue from disappearing during synchronization, and recover playlist pickers when their stored selection is unavailable.
+- **Search on Android 10–12L and TV**: use the compatible UTF-8 URL encoder for catalogue queries, preventing the missing-method crash caused by the Android 13-only overload.
+- **NewPipe compatibility on older Android**: package compatible Java library APIs, including the immutable stream collectors used for music-video lookup.
+- **Volume controls**: optional pause when media volume reaches zero and resume when it rises again, with separate switches off by default. Resume applies only to the same song paused by this feature.
+- **Lossless only on Wi-Fi**: an optional playback switch in Classic and Immersive limits extension streaming to known compressed formats outside Wi-Fi, with Spotify fallback. Cached answers are checked again and the active extension stream is reopened when Wi-Fi disconnects. Local downloads are unaffected.
+- **Translations**: expanded Korean, filled missing Russian app and Wear OS strings, translated Japanese onboarding and account prompts, and updated common labels across supported languages. Native Player is now called «Нативный плеер» in Russian.
+- **Debug packages**: ARMv8, ARMv7, universal and TV APKs use the existing signing lineage. Debug versions automatically include their source commit as `1.1.0-beta.2+<hash>`; the updater ignores that metadata when comparing versions.
+
+**Playback recovery is still under testing.** These changes address specific failures; they do not establish that every long-session or rapid-skip stall is fixed. Include the complete beta2 version and a diagnostic export in playback bug reports.
+
+## 1.1.0-beta.1
 
 - **YouTube Music account**: select YTM for Android Home, library and search, with compact shelves, speed dial, pins, liked music and playlist actions. Streams play through its web player with native controls, background playback and lyrics timed to the actual media position.
 - **YTM downloads and radio**: download tracks and lists through installed download-source extensions, keep their YTM identity and play them locally. Online recommendations can follow single songs and downloads. **Continue after playlist** is a separate switch, off by default; playlist rows no longer include the doubled suggestions YTM returns below its own list. The queue filters use YTM's own choices.
