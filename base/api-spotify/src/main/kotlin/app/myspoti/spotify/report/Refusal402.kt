@@ -180,6 +180,7 @@ object Refusal402 {
         val out = ArrayList<Pair<String, String>>()
         val verdict = when {
             commands == 0 -> "no relayed command this session"
+            refusedCommands == 0 && accepted < commands -> "${commands - accepted} of $commands commands failed; $accepted accepted (no 402/403 refusal)"
             refusedCommands == 0 -> "no command refused ($accepted of $commands accepted)"
             accepted == 0 && pageKept == 0 -> "every command refused ($refusedCommands of $commands), no route played"
             else -> "$refusedCommands of $commands commands refused first; $accepted accepted in the end; page fetch played $pageKept×"

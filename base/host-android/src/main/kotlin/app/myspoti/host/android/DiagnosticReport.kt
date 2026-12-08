@@ -189,6 +189,9 @@ object DiagnosticReport {
                 relevant.forEach { appendLine(app.myspoti.spotify.report.DiagnosticDigest.mask(it).take(400)) }
             }
             appendLine()
+            appendLine("--- app journal (last 1000 events, independent of Logcat) ---")
+            AppLog.snapshot().forEach { appendLine(it) }
+            appendLine()
             appendLine("--- log ---")
             tail.forEach { appendLine(it) }
         }

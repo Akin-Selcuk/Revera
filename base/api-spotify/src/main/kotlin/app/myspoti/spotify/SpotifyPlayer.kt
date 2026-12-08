@@ -267,6 +267,34 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         reloadAndPlayOn(playing.copy(positionMs = playing.positionAt(now), timestampMs = now), next = false)
     }
 
+    private var deviceReloadAt: Long? = null
+    private var pageResumeAt: Long? = null
+
+    /** A responsive page with a dead Connect device needs a new registration, not more commands. */
+    private suspend fun onDeviceLost(at: Long) {
+        val device = app.myspoti.spotify.bridge.PageDevice
+        val movedAt = userMoveAt
+        // Let an in-flight registration finish before replacing the page. Serialize losses
+        // through this collector, and bound repeated repair if registration stays broken.
+        delay(1_200)
+        if (device.joined.value || device.commandLostAt < at || ownReload || reloadUnderWay ||
+            !bridge.ready.value || outside() != null || remoteControl || mirroring || pausedByUser || repairsHeld() ||
+            userMoveAt != movedAt || reloadHost == null) return
+        val now = clock()
+        if (deviceReloadAt?.let { now - it < 60_000 } == true) return
+        val state = lastTrackState ?: return
+        // A failed play may have targeted a different song than the stale page reports.
+        val pick = lastPlay?.takeIf { now - it.third in 0..30_000 && it.third >= movedAt &&
+            (it.second != state.item?.uri || state.isPaused) }
+        val resuming = pageResumeAt?.let { now - it in 0..30_000 } == true
+        if (state.isPaused && pick == null && liveIntent() == null && !resuming) return
+        deviceReloadAt = now
+        if (pick != null) pickAfterReload = Pick(pick.first, pick.second, pick.third,
+            lastOrder?.takeIf { it.first == pick.first }?.second, index = lastIndex)
+        bridge.logger?.invoke("page command answered DEVICE_NOT_FOUND: rebuilding registration before restoring playback")
+        reloadAndPlayOn(state.copy(isPaused = false, positionMs = state.positionAt(now), timestampMs = now), next = false)
+    }
+
     /** The user plays (a pick, a skip, play): repairs may run again. */
     private fun userPlays() {
         if (!licenceRefusedHold) return
@@ -299,6 +327,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
         scope.launch { watchStalls() }
         scope.launch { app.myspoti.spotify.bridge.PageAuth.stale.collect { onAuthStale(it) } }
+        scope.launch { app.myspoti.spotify.bridge.PageDevice.lost.collect { onDeviceLost(it) } }
         // A reloaded page starts on "auto": the chosen quality is set again.
         scope.launch {
             bridge.ready.collect {
@@ -419,6 +448,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     private suspend fun playPickAfterReload(): Boolean {
         val pick = pickAfterReload ?: return false
         pickAfterReload = null
+        if (pausedByUser) { pickAfterPause = pick; return true }
         if (liveIntent() != null) return false
         bridge.logger?.invoke("playing the song picked before the ad or the reload, on the new page: ${pick.track ?: pick.context}")
         playOnNewPage { runCatching { playNow(pick.context, trackUri = pick.track, index = pick.index, positionMs = pick.positionMs, order = pick.order, refusable = true, origin = "pick after reload") } }
@@ -1966,6 +1996,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     /** [resume] without counting as the user's play (a restore after a reload, the end of an ad). */
     private suspend fun resumePage() {
         pausedByUser = false
+        pageResumeAt = clock()
         // A page that went silent while paused (frozen in the background): a quick ping, and if it
         // still says nothing, the page is loaded again and plays on where it was, instead of the
         // resume waiting out its 20 s timeout.

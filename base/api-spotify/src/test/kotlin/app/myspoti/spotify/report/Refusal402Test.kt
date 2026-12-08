@@ -76,6 +76,13 @@ class Refusal402Test {
         assertFalse("refused" in s || "retry 2xx" in s || "page fetch" in s)
     }
 
+    @Test fun `device not found is a failed command even without a 402 refusal`() {
+        fresh()
+        Refusal402.command("play", 404, retried = false)
+        Refusal402.command("resume", 404, retried = false)
+        assertEquals("2 of 2 commands failed; 0 accepted (no 402/403 refusal)", summary()["verdict"])
+    }
+
     @Test fun `only headers a refusal explains itself with`() {
         assertTrue(Refusal402.explaining("Retry-After"))
         assertTrue(Refusal402.explaining("www-authenticate"))
