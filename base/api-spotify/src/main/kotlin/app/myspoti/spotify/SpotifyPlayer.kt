@@ -161,6 +161,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** Reloads the Web Player page (set by the host); used when a stalled player does not recover. */
     @Volatile var reloadHost: (suspend () -> Unit)? = null
+    /** Replaces an unresponsive page's WebView; ordinary reloads may reuse its stuck renderer. */
+    @Volatile var recoverFrozenHost: (suspend () -> Unit)? = null
     /**
      * True while Spotify is limiting this client (a storm of `429` on the audio licences): every
      * repair — a reload, a replay, a seek — asks for licences again and makes the limit last.
@@ -340,7 +342,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                     val now = clock()
                     val last = lastTrackState ?: lastSong?.takeIf { now - lastSongUntil < UNLOAD_NULL_MS }
                     // Another device of the account plays (the PC): that state is its, and the phone never resumes it (#82).
-                    if (playingAtLoss == null && !remoteActive) playingAtLoss = last?.takeIf { s -> !s.isPaused && !pausedByUser && s.item != null }
+                    if (playingAtLoss == null && !remoteActive && !engineHolds()) playingAtLoss = last?.takeIf { s -> !s.isPaused && !pausedByUser && s.item != null }
                         ?.let { s -> s.copy(positionMs = s.positionAt(now), timestampMs = now) }
                     return@collect
                 }
@@ -396,8 +398,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * Reloads the page, waits for it, then plays from [s]: the song after it ([next], a song
      * stuck at its end or an ad) or [s] itself where it was (a frozen page).
      */
-    private suspend fun reloadAndPlayOn(s: PlayerState?, next: Boolean = true) {
-        val reload = reloadHost ?: return
+    private suspend fun reloadAndPlayOn(s: PlayerState?, next: Boolean = true, frozen: Boolean = false) {
+        val reload = (if (frozen) recoverFrozenHost ?: reloadHost else reloadHost) ?: return
         if (repairsHeld()) { bridge.logger?.invoke("reload held: a sign-in page is open or Spotify is limiting or refusing playback"); return }
         val startedAt = clock()
         // A station without an order of ours: what came next on this page, taken before it goes
@@ -623,6 +625,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * where it was, checked and tried again, unless the user paused or played something since.
      */
     private suspend fun resumeAfterReload(lost: PlayerState, nextUp: List<NowPlaying>? = null) {
+        if (engineHolds() || remoteActive) {
+            bridge.logger?.invoke("page back after a reload: playback is held by another player, the old page song is not resumed")
+            return
+        }
         if (licenceRefusedHold) { bridge.logger?.invoke("page back after a reload: nothing resumed, Spotify refuses this account's licences"); return }
         // Skipped during the reload: that song, not the one that played before it.
         if (liveIntent() != null) {
@@ -641,7 +647,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         withTimeoutOrNull(RESTORE_WAIT_MS) { while (stateSeq == seq || _state.value?.item == null) delay(100) }
         bridge.logger?.invoke("page back after a reload: ${item.name} goes on at ${at / 1000} s")
         for (attempt in 1..RESTORE_ATTEMPTS) {
-            if (pausedByUser || (lastPlay?.third ?: 0L) != since) return
+            if (pausedByUser || engineHolds() || remoteActive || (lastPlay?.third ?: 0L) != since) return
             val s = _state.value
             if (s != null && s.item?.uri == uri && !s.isPaused) return
             runCatching {
@@ -838,8 +844,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                     frozenReloadAt = now
                     frozenMisses = 0
                     bridge.logger?.invoke("page not answering ($FROZEN_MISSES misses in a row): reloading the player")
-                    val playing = lastTrackState?.takeIf { !pausedByUser && !it.isPaused && !remoteActive }
-                    reloadAndPlayOn(playing?.copy(positionMs = playing.positionAt(now), timestampMs = now), next = false)
+                    val playing = lastTrackState?.takeIf { !pausedByUser && !it.isPaused && !remoteActive && !engineHolds() }
+                    reloadAndPlayOn(playing?.copy(positionMs = playing.positionAt(now), timestampMs = now), next = false, frozen = true)
                     key = null; attempts = 0; silentSince = 0L
                 }
                 continue
@@ -2007,7 +2013,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             pageSuspect = false
             val s = lastTrackState
             bridge.logger?.invoke("resume: the page stopped answering while paused: loading it again")
-            reloadAndPlayOn(s?.copy(isPaused = false, positionMs = s.positionMs, timestampMs = clock()), next = false)
+            reloadAndPlayOn(s?.copy(isPaused = false, positionMs = s.positionMs, timestampMs = clock()), next = false, frozen = true)
             return
         }
         pageSuspect = false

@@ -164,6 +164,7 @@ fun actionIcon(a: Action?): ImageVector = when (a) {
     Action.WEBVIEW_AUTH -> Icons.Rounded.Key
     Action.STORAGE -> Icons.Rounded.Save
     Action.ATTEST -> Icons.Rounded.Fingerprint
+    Action.ARTWORK_PROVIDE -> Icons.Rounded.Palette
     Action.UI_STYLE -> Icons.Rounded.Palette
     null -> Icons.Rounded.Extension
 }
@@ -194,6 +195,7 @@ fun actionLabel(a: Action?): Int = when (a) {
     Action.WEBVIEW_AUTH -> R.string.action_webview_auth
     Action.STORAGE -> R.string.action_storage
     Action.ATTEST -> R.string.action_attest
+    Action.ARTWORK_PROVIDE -> R.string.action_artwork_provide
     Action.UI_STYLE -> R.string.action_ui_style
     null -> R.string.action_unknown
 }

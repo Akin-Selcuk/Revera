@@ -141,6 +141,13 @@ private fun ArtistOverviewContent(
     val context = LocalContext.current
     val tracks = overview.topTracks
     val displayName = overview.name.ifBlank { artistName }
+    val artworkUri = overview.id.let { if (it.contains(':')) it else "spotify:artist:$it" }
+    val artistLogo = com.music.spotui.ui.components.rememberPageArtwork(
+        app.myspoti.extensions.Artwork.ARTIST_LOGO, artworkUri, displayName)
+    val originalHeader = overview.headerImage.ifBlank { overview.avatarImage }
+    val artistHeader = com.music.spotui.ui.components.rememberPageArtwork(
+        app.myspoti.extensions.Artwork.ARTIST_HEADER, artworkUri, displayName, originalUrl = originalHeader)
+
 
     var menuSong by remember { mutableStateOf<com.music.spotui.data.entity.SongsModel?>(null) }
     menuSong?.let { sel ->
@@ -222,9 +229,9 @@ private fun ArtistOverviewContent(
             ) {
                 GlideImage(
                     modifier = Modifier.fillMaxSize(),
-                    model = overview.headerImage.ifBlank { overview.avatarImage },
+                    model = artistHeader ?: originalHeader,
                     contentScale = ContentScale.Crop,
-                    failure = placeholder(R.drawable.placeholder),
+                    failure = placeholder { GlideImage(model = originalHeader, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) },
                     loading = placeholder(R.drawable.placeholder),
                     contentDescription = "",
                 )
@@ -257,13 +264,16 @@ private fun ArtistOverviewContent(
                         .align(Alignment.BottomStart)
                         .padding(16.dp, 0.dp, 16.dp, 12.dp),
                 ) {
-                    com.music.spotui.ui.components.FitText(
-                        text = displayName,
-                        fontSize = 44.sp,
-                        minSize = 24.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 2,
-                    )
+                    com.music.spotui.ui.components.PageArtworkTitle(artistLogo, displayName) {
+                        com.music.spotui.ui.components.FitText(
+                            text = displayName,
+                            fontFamily = com.music.spotui.data.preferences.HeaderFontPref.family(com.music.spotui.data.preferences.HeaderFontPref.Kind.ARTIST),
+                            fontSize = 44.sp,
+                            minSize = 24.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 2,
+                        )
+                    }
                     if (overview.verified) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                         Box(
                             contentAlignment = Alignment.Center,

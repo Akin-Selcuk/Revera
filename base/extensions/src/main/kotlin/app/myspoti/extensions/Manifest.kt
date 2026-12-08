@@ -516,6 +516,8 @@ enum class Hook(val key: String, val action: Action?) {
     DOWNLOAD_SOURCE("download-source", Action.DOWNLOAD_SOURCE),
     /** Blocks under a song's credits. */
     TRACK_INFO("trackinfo", Action.TRACKINFO_PROVIDE),
+    /** A logo for a page heading, or the artist header image. */
+    ARTWORK("artwork", Action.ARTWORK_PROVIDE),
     /** Sections at the end of Home. */
     HOME("home", Action.HOME_SECTIONS),
     /** Blocks under the search results. */
@@ -534,7 +536,7 @@ enum class Hook(val key: String, val action: Action?) {
     STATUS("status", null);
 
     /** Whether this hook's answer is drawn as blocks (suspended while a protected surface shows). */
-    val drawn: Boolean get() = action in Action.BLOCKS || action == Action.WEBVIEW_PAGE || this == TAP
+    val drawn: Boolean get() = action in Action.BLOCKS || action == Action.WEBVIEW_PAGE || this == ARTWORK || this == TAP
 
     /** Provided without an action of its own: `status`. */
     val free: Boolean get() = this == STATUS

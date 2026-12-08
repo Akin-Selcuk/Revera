@@ -37,6 +37,9 @@ object ExtensionAudio {
     /** Drops every remembered answer (an extension was removed: none of them may keep playing from it). */
     fun forgetAll() = known.clear()
 
+    internal fun allowed(trackId: String): Boolean = known[trackId]?.stream
+        ?.let(com.music.spotui.data.preferences.LosslessWifiPref::allows) ?: false
+
     /**
      * Drops the answers kept for every song but [playing] (the audio sources changed: the songs
      * after it are asked again, in the new order; the one playing keeps its stream for seeks).
@@ -72,14 +75,14 @@ object ExtensionAudio {
     fun streamedBy(t: LocalTrack): String? =
         t.uri.takeIf { it.scheme == SCHEME }?.let { known[it.lastPathSegment.orEmpty()]?.stream?.providerId }?.let(::extensionName)
 
-    private fun extensionName(id: String?): String? = id?.let { Extensions.registry.value.find(it)?.name }
+    private fun extensionName(id: String?): String? = id?.let { BuiltinAudioSources.name(it) ?: Extensions.registry.value.find(it)?.name }
 
     /** Bumped with each answer kept: the player's source line reads it to show an answer that came after the song changed. */
     val answers = androidx.compose.runtime.mutableIntStateOf(0)
 
     private fun keep(trackId: String, stream: AudioStream) {
         // Another file than the one cached for the song: its cached bytes go before it is read.
-        com.music.spotui.data.offline.ExtStreamCache.answered(com.music.spotui.di.Graph.app, trackId, stream)
+        if (stream.webVideoId == null) com.music.spotui.data.offline.ExtStreamCache.answered(com.music.spotui.di.Graph.app, trackId, stream)
         known[trackId] = Known(stream)
         answers.intValue++
         Saved.put(trackId, stream)
@@ -99,7 +102,7 @@ object ExtensionAudio {
 
         fun put(trackId: String, s: AudioStream) {
             // A transformed file (decrypted, remuxed) is not replayed from a bare address.
-            if (s.transform != null || trackId.isBlank()) return
+            if (s.transform != null || s.webVideoId != null || trackId.isBlank()) return
             val json = kotlinx.serialization.json.buildJsonObject {
                 put("at", kotlinx.serialization.json.JsonPrimitive(System.currentTimeMillis()))
                 put("url", kotlinx.serialization.json.JsonPrimitive(s.url))
@@ -140,7 +143,7 @@ object ExtensionAudio {
                     val s = AudioStream(str("url").orEmpty(), headers, str("mime"), num("duration"), str("provider"), str("manifest"),
                         num("expires"), num("bits")?.toInt(), num("rate")?.toInt(), str("codec"), str("source"), recordingId = str("recordingId"))
                     val k = Known(s, num("at") ?: 0L)
-                    if (k.fresh && known[id] == null) known[id] = k
+                    if (k.fresh && known[id] == null && (s.providerId != BuiltinAudioSources.YTM || com.music.spotui.data.preferences.YtmAudioSourcePref.on)) known[id] = k
                 }
             }
         }
@@ -151,7 +154,7 @@ object ExtensionAudio {
 
     internal fun hasFreshAnswer(trackId: String): Boolean {
         Saved.load()
-        return known[trackId]?.fresh == true
+        return known[trackId]?.let { it.fresh && com.music.spotui.data.preferences.LosslessWifiPref.allows(it.stream) } == true
     }
 
     internal data class Handoff(val tracks: List<LocalTrack>, val index: Int, val stream: AudioStream)
@@ -163,7 +166,7 @@ object ExtensionAudio {
             return withContext(Dispatchers.IO) {
                 val list = AudioRoute.songsFor(trackId, songs) { song ?: lookup(trackId) } ?: return@withContext null
                 val picked = list.first { it.spotifyTrackId == trackId }
-                if (!Extensions.awaitStarted(START_WAIT_MS)) return@withContext null
+                if (!Extensions.hasAudioSource() && !Extensions.awaitStarted(START_WAIT_MS)) return@withContext null
                 val info = Extensions.trackInfo(trackId, picked.title, picked.singer, picked.album, picked.durationMs.toLong(), picked.coverUri)
                 val stream = Extensions.audio(info) ?: return@withContext null
                 val (queue, index) = AudioRoute.queue(list, picked)
@@ -202,6 +205,7 @@ object ExtensionAudio {
                     val a = withContext(Dispatchers.IO) {
                         Extensions.audio(Extensions.trackInfo(s.spotifyTrackId, s.title, s.singer, s.album, s.durationMs.toLong(), s.coverUri), timeoutMs = Extensions.PICK_AUDIO_MS)
                     } ?: return@forEach
+                    if (!com.music.spotui.data.preferences.LosslessWifiPref.allows(a)) return@forEach
                     keep(s.spotifyTrackId, a)
                     a.manifest?.let { m ->
                         withContext(Dispatchers.IO) {
@@ -243,22 +247,31 @@ object ExtensionAudio {
             // Its address was refused: the attempt says so, the new ask is an attempt of its own.
             Extensions.noteAttempt(key) { it.copy(fallback = "asked the extensions again: its address was refused (expired or gone)") }
         }
-        known[key]?.takeIf { it.fresh }?.let { return it.stream }
+        known[key]?.takeIf { it.fresh && com.music.spotui.data.preferences.LosslessWifiPref.allows(it.stream) }?.let { return nativeStream(it.stream) }
         // The song skipped to while its ask ahead is still out: that answer is waited for rather
         // than a second ask (which cost the source a request and the song seconds); only a miss
         // ahead is asked again, as the song now plays.
         if (!again) asking[key]?.let { pending ->
-            runCatching { pending.get(Extensions.AUDIO_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()?.let { return it }
+            runCatching { pending.get(Extensions.AUDIO_MS, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()
+                ?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) }?.let { return nativeStream(it) }
         }
         val mine = java.util.concurrent.CompletableFuture<AudioStream?>()
         asking[key] = mine
         return try {
-            Extensions.audioBlocking(track(u), ahead)?.also { keep(key, it) }.also { mine.complete(it) }
+            Extensions.audioBlocking(track(u), ahead)?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) }
+                ?.also { keep(key, it) }.also { mine.complete(it) }?.let(::nativeStream)
         } catch (t: Throwable) {
             mine.complete(null); throw t
         } finally {
             asking.remove(key, mine)
         }
+    }
+
+    private fun nativeStream(stream: AudioStream): AudioStream {
+        val video = stream.webVideoId
+        if (stream.providerId == BuiltinAudioSources.YTM && video != null)
+            throw WebAudioRequired(video)
+        return stream
     }
 
     /** The asks out now, by song: a second ask of the same song waits for the first. */
@@ -313,13 +326,21 @@ object ExtensionAudio {
             AppLog.d("audio: ${picked.title} answered after a newer pick, not played")
             return true
         }
+        val video = if (OfflineStore.isDownloaded(picked.spotifyTrackId)) null else known[picked.spotifyTrackId]?.stream?.webVideoId
+        if (video != null) return withContext(Dispatchers.Main) {
+            if (isLatest()) com.music.spotui.di.YtmWebPlayback.startSource(picked, songs, video, contextUri, context, startMs, shuffle)
+            true
+        }
         val (list, at) = withContext(Dispatchers.Default) { AudioRoute.queue(songs, picked) }
         val tracks = withContext(Dispatchers.Default) { list.map(::localTrack) }
         return withContext(Dispatchers.Main) {
-            isLatest().also {
-                if (it) LocalPlayer.play(tracks, at, shuffle = shuffle, context = context, contextUri = contextUri, startMs = startMs, continues = true)
-                else AppLog.d("audio: ${picked.title} answered after a newer pick, not played")
-            }
+            if (isLatest()) {
+                com.music.spotui.di.YtmWebPlayback.stop()
+                com.music.spotui.di.YtmWebPlayback.awaitStopped()
+                if (isLatest()) LocalPlayer.play(tracks, at, shuffle = shuffle, context = context,
+                    contextUri = contextUri, startMs = startMs, continues = true)
+            } else AppLog.d("audio: ${picked.title} answered after a newer pick, not played")
+            true
         }
     }
 

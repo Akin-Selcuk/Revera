@@ -1703,3 +1703,55 @@ On a computer, `myspoti-ext` gives each extension a **software** EC P-256 key ke
 "chain" that says `TEST-ONLY` and carries the challenge in an extension of a private OID. It is
 there to test your signatures and your enrolment flow; a server that verifies the chain as in
 step 2 must refuse it, since it is not hardware-backed and not Google's.
+
+### Artist and album artwork (`artwork`)
+
+Feature `artwork`, action `artwork.provide` (normal, Other area). The hook can replace
+three specific elements in both Classic and Immersive: the large artist heading
+(`artist-logo`), the large album heading (`album-logo`), and the artist page's header
+photo (`artist-header`). It does not change library thumbnails, playlist headings,
+the small collapsed navigation title, album covers or Now Playing.
+
+```json
+{
+  "id": "org.example.artist-art",
+  "name": "Artist artwork",
+  "version": "1.0.0",
+  "author": "Example",
+  "main": "main.js",
+  "actions": [{ "name": "artwork.provide", "why": "Show artist signatures and album logos" }],
+  "media": { "hosts": ["cdn.example.org"] },
+  "category": "look"
+}
+```
+
+```javascript
+myspoti.provide('artwork', function (q) {
+  // q = { slot, uri, name, artist, originalUrl? }
+  // uri is the entity's URI (including the source prefix); match this when possible.
+  // artist is the album's displayed artist/owner text, empty for an artist query.
+  // originalUrl is supplied for artist-header only.
+  if (q.slot === 'artist-logo' && q.uri === 'spotify:artist:YOUR_ARTIST_ID') {
+    return { url: 'https://cdn.example.org/signature.png' };
+  }
+  return null;
+});
+```
+
+Use a transparent PNG/WebP for a logo or autograph, and a static image for the
+header. This hook does not play video. Each call has a 3-second script budget;
+providers are tried in the user's Other-area order until one returns a usable
+URL. Return `null` or `{}` for a miss. Network searches also need the `network`
+action with their hosts, as usual. Returned image hosts must be declared in
+`media.hosts` or the network action's hosts. Only public HTTPS URLs without
+embedded credentials are accepted; image downloads check DNS and redirects.
+Images are limited to 8 MiB, 8192 pixels per side and 32 million pixels in total.
+
+While looking up or downloading, and on failure, the normal photo/text remains.
+Logos fit within the heading area (96 dp maximum height). Without a logo, the
+user's artist/album heading font applies; these fonts are independently selected
+in Display/Appearance, including imported TTF/OTF files up to 8 MiB. Extension
+artwork is hidden on protected surfaces and removed when its provider is disabled.
+Call `myspoti.ui.refresh('artwork')` after changing the mapping. Downloaded images
+are cached by URL for seven days in a separate cache capped at 32 MiB; change the
+URL to publish a new image immediately.

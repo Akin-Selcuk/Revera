@@ -21,7 +21,7 @@ object YtmWebPlayback {
     private var cleanup: Job? = null
     private val autoplay = YtmAutoplayRequest(scope,
         allowed = { radioEnabled() && !com.music.spotui.data.DataSaver.active },
-        load = { seed -> YtmRuntime.account.actions.radio(seed).map(Graph.api::songOf) })
+        load = { seed -> if (sourceMode) Graph.api.getRecommendations(listOf(seed.substringAfterLast(':'))) else YtmRuntime.account.actions.radio(seed).map(Graph.api::songOf) })
     private var recovery: Job? = null
     private var generation = 0L
     private var observing = false
@@ -30,6 +30,12 @@ object YtmWebPlayback {
     private var pendingPaused: Boolean? = null
     private var control: Job? = null
     private var list = emptyList<SongsModel>()
+    private var sourceMode = false
+    val isSource: Boolean get() = active && sourceMode
+    val playWhenReady: Boolean get() = intended
+    private val sourceVideos = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 256
+    }
     private var index = 0
     private var queueIds = emptyList<String>()
     private val manual = mutableSetOf<String>()
@@ -52,22 +58,23 @@ object YtmWebPlayback {
     private var shuffle = false
     private var repeat = 0
     private fun radioEnabled() = com.music.spotui.data.preferences.AutoplayPref.on &&
-        ytmContinueAfterPlaylist(context, com.music.spotui.data.preferences.YtmPlaylistAutoplayPref.on)
+        (sourceMode || ytmContinueAfterPlaylist(context, com.music.spotui.data.preferences.YtmPlaylistAutoplayPref.on))
     private val page get() = YtmRuntime.account.page
-    private fun uri(song: SongsModel) = song.url.removePrefix("catalog:")
-    private fun id(song: SongsModel) = uri(song).substringAfterLast(':')
+    private fun uri(song: SongsModel) = if (song.spotifyTrackId.isNotBlank()) "spotify:track:${song.spotifyTrackId}" else song.url.removePrefix("catalog:")
+    private fun id(song: SongsModel) = if (sourceMode) sourceVideos[song.spotifyTrackId].orEmpty() else uri(song).substringAfterLast(':')
     private val picked get() = list.getOrNull(index)
     val position: Long get() = lastState?.positionAt(System.currentTimeMillis()) ?: 0L
 
-    fun start(key: String, songs: List<SongsModel>? = null, contextUri: String = "", contextName: String = "", positionMs: Long = 0L, shuffle: Boolean = false, queueIndex: Int? = null) {
-        if (!YtmRuntime.chosen) return
+    fun start(key: String, songs: List<SongsModel>? = null, contextUri: String = "", contextName: String = "", positionMs: Long = 0L, shuffle: Boolean = false, queueIndex: Int? = null, source: Boolean = false, paused: Boolean = false) {
+        if (!YtmRuntime.chosen && !(source && com.music.spotui.data.preferences.YtmAudioSourcePref.on)) return
         if (com.music.spotui.data.DataSaver.active) {
             Toast.makeText(Graph.app, app.myspoti.engine.R.string.data_saver_blocked, Toast.LENGTH_SHORT).show()
             return
         }
         val takingOwnership = !active
-        val target = key.removePrefix("catalog:")
-        if (!target.startsWith("ytmusic:track:")) return
+        val target = key.removePrefix("catalog:").substringBefore('|')
+        if (!target.startsWith(if (source) "spotify:track:" else "ytmusic:track:")) return
+        sourceMode = source
         autoplay.cancel()
         radioLoading = false; radioFailed = false; waitingForRadio = false; radioTriedSeed = null
         job?.cancel()
@@ -79,7 +86,7 @@ object YtmWebPlayback {
         YtmRuntime.host.setPlaybackVisible(true)
         readyForState = false
         lastState = null
-        intended = true
+        intended = !paused
         context = contextUri
         name = contextName
         if (queueIndex == null) this.shuffle = shuffle
@@ -89,8 +96,10 @@ object YtmWebPlayback {
             list = emptyList(); queueIds = emptyList(); manual.clear(); radioOrigins.clear()
             if (knownSong != null) selectQueue(knownSong, songs.orEmpty())
         }
+        if (source && knownSong != null) lastState = PageState(id(knownSong), true, false,
+            positionMs, System.currentTimeMillis(), knownSong.durationMs.toLong())
         SongPlayer.prepareYtmPlayback()
-        publish(null, loading = true)
+        publish(lastState, loading = true)
         observe()
         job = scope.launch {
             try {
@@ -106,17 +115,20 @@ object YtmWebPlayback {
                 val song = knownSong ?: Graph.api.songOf(YtmRuntime.account.metadata.track(target))
                 if (mine != generation) return@launch
                 if (queueIndex == null && knownSong == null) selectQueue(song, songs.orEmpty())
-                publish(null, loading = true)
+                publish(lastState, loading = true)
                 prefetchRadio()
                 SongPlayer.requestSaved(target)
+                if (sourceMode && id(song).isBlank()) error("YouTube Music match missing")
                 if (!YtmRuntime.account.refreshSignIn()) error("YouTube Music is signed out")
                 if (!page.ready.value) {
                     YtmRuntime.account.open()
                     withTimeout(30_000) { page.ready.first { it } }
                 }
                 if (mine != generation) return@launch
-                page.setAudible(true)
+                page.setAudible(intended)
                 page.play(id(song)) { positionMs }
+                if (mine != generation) return@launch
+                page.setAudible(intended)
                 if (mine != generation) return@launch
                 readyForState = true
                 if (!intended) page.pause()
@@ -124,19 +136,47 @@ object YtmWebPlayback {
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (mine == generation) {
+                    val keepPaused = !intended
                     intended = false
                     AppLog.d("ytmusic playback failed: ${e.javaClass.simpleName}: ${e.message}")
-                    publish(null, loading = false)
+                    publish(lastState?.copy(paused = true), loading = false)
                     Toast.makeText(Graph.app, app.myspoti.engine.R.string.ytm_playback_failed, Toast.LENGTH_LONG).show()
                     runCatching { page.pause() }
+                    if (sourceMode) {
+                        val original = picked
+                        val queue = list
+                        if (original != null && mine == generation) SongPlayer.webSourceFailed(original, queue, context, positionMs, keepPaused)
+                    }
                 }
+            }
+        }
+    }
+
+    fun startSource(song: SongsModel, songs: List<SongsModel>, videoId: String, contextUri: String,
+        contextName: String, positionMs: Long = 0L, shuffle: Boolean = false, paused: Boolean = false) {
+        if (!app.myspoti.ytmusic.Ytm.isVideoId(videoId)) return
+        if (!com.music.spotui.data.preferences.YtmAudioSourcePref.on || !YtmRuntime.signedIn) {
+            SongPlayer.webSourceFailed(song, songs, contextUri, positionMs, paused)
+            return
+        }
+        sourceVideos[song.spotifyTrackId] = videoId
+        val originalQueued = SongPlayer.engineQueue.value.queued
+        val sameQueue = sourceMode && context == contextUri && list.map(::uri) == songs.map(::uri)
+        val at = if (sameQueue) (index.takeIf { list.getOrNull(it)?.spotifyTrackId == song.spotifyTrackId } ?: list.indexOfFirst { it.spotifyTrackId == song.spotifyTrackId }).takeIf { it >= 0 } else null
+        start("spotify:track:${song.spotifyTrackId}", songs, contextUri, contextName, positionMs, shuffle,
+            queueIndex = at, source = true, paused = paused)
+        if (!sameQueue && originalQueued.isNotEmpty()) {
+            val expected = originalQueued.map { uri(it.song) }
+            if (list.drop(index + 1).take(expected.size).map(::uri) == expected) {
+                manual += queueIds.drop(index + 1).take(expected.size)
+                SongPlayer.onYtmQueueChanged()
             }
         }
     }
 
     /** Select immediately so another Next tap advances from the requested row, not the old song. */
     private fun selectQueue(song: SongsModel, songs: List<SongsModel>) {
-        val candidates = songs.filter { uri(it).startsWith("ytmusic:track:") }.ifEmpty { listOf(song) }
+        val candidates = songs.filter { if (sourceMode) it.spotifyTrackId.isNotBlank() else uri(it).startsWith("ytmusic:track:") }.ifEmpty { listOf(song) }
         list = if (shuffle) listOf(song) + candidates.filter { uri(it) != uri(song) }.shuffled() else candidates
         queueIds = list.map { java.util.UUID.randomUUID().toString() }
         index = list.indexOfFirst { uri(it) == uri(song) }.coerceAtLeast(0)
@@ -171,8 +211,10 @@ object YtmWebPlayback {
                         try {
                             withTimeout(30_000) { page.ready.first { it } }
                             if (!active || mine != generation) return@launch
-                            page.setAudible(true)
+                            page.setAudible(intended)
                             page.play(id(song)) { at }
+                            if (!active || mine != generation) return@launch
+                            page.setAudible(intended)
                             if (!active || mine != generation) return@launch
                             if (!intended) page.pause()
                             readyForState = true
@@ -240,7 +282,8 @@ object YtmWebPlayback {
             completed = { candidates ->
                 radioLoading = false
                 if (index == list.lastIndex) {
-                    val fresh = com.music.spotui.data.entity.freshYtmAutoplay(seed, list.take(index + 1), candidates)
+                    val fresh = if (sourceMode) com.music.spotui.extensions.AudioRoute.continuation(candidates, list.take(index + 1).map { it.spotifyTrackId })
+                        else com.music.spotui.data.entity.freshYtmAutoplay(seed, list.take(index + 1), candidates)
                     val ids = fresh.map { java.util.UUID.randomUUID().toString() }
                     list = list + fresh; queueIds = queueIds + ids
                     ids.forEach { radioOrigins[it] = seed }
@@ -291,10 +334,15 @@ object YtmWebPlayback {
     private fun playIndex(at: Int) {
         val song = list.getOrNull(at) ?: return
         queueIds.getOrNull(at)?.let(radioOrigins::get)?.let { seed ->
-            context = "ytmusic:radio:${seed.substringAfterLast(':')}"
-            name = list.firstOrNull { uri(it) == seed }?.title.orEmpty()
+            val title = list.firstOrNull { uri(it) == seed }?.title.orEmpty()
+            context = if (sourceMode) "" else "ytmusic:radio:${seed.substringAfterLast(':')}"
+            name = if (sourceMode) Graph.app.getString(app.myspoti.engine.R.string.song_radio_name, title) else title
         }
-        start(song.url, list, context, name, queueIndex = at)
+        if (sourceMode) {
+            // Re-evaluate the ordinary source order on every new recording, including after Settings changes.
+            index = at
+            SongPlayer.playSong("spotify:track:${song.spotifyTrackId}", contextUri = context.ifBlank { null }, songs = list, spotifyFirst = false)
+        } else start(song.url, list, context, name, queueIndex = at)
     }
     fun step(forward: Boolean, restartAllowed: Boolean = true) {
         if (!ensureQueue()) return
@@ -321,7 +369,7 @@ object YtmWebPlayback {
             radioEnabled() && !com.music.spotui.data.DataSaver.active) {
             continueWithRadio(); return
         }
-        if (!readyForState && job?.isActive != true) picked?.let { start(it.url, list, context, name, position, queueIndex = index) }
+        if (!readyForState && job?.isActive != true) picked?.let { start(uri(it), list, context, name, position, queueIndex = index, source = sourceMode) }
         else setPaused(false)
     }
     private fun setPaused(paused: Boolean) {
@@ -333,10 +381,17 @@ object YtmWebPlayback {
         control?.cancel()
         pendingPaused = paused
         publish(lastState?.copy(paused = paused, positionMs = position, timestampMs = System.currentTimeMillis()), loading = !paused)
-        if (!readyForState) return // start/recovery applies the latest intent once the page is ready.
+        if (!readyForState) {
+            val mine = generation
+            if (paused) control = scope.launch {
+                if (active && mine == generation && !intended) runCatching { page.setAudible(false) }
+            }
+            return // start/recovery applies the latest intent once the page is ready.
+        }
         val mine = generation
         control = scope.launch {
             try {
+                page.setAudible(!paused)
                 if (paused) page.pause() else page.resume()
                 withTimeoutOrNull(2_000) { page.state.first { it != null && it.trackId == picked?.let(::id) && it.paused == paused } }
             } catch (e: CancellationException) { throw e }
@@ -382,7 +437,7 @@ object YtmWebPlayback {
         return rows.filter { it.uid in manual } to rows.filter { it.uid !in manual }
     }
     fun enqueue(songs: List<SongsModel>, next: Boolean): Int {
-        val valid = songs.filter { uri(it).startsWith("ytmusic:track:") }
+        val valid = songs.filter { if (sourceMode) it.spotifyTrackId.isNotBlank() && !it.isEpisode && !it.isChapter else uri(it).startsWith("ytmusic:track:") }
         if (valid.isEmpty()) return 0
         if (!ensureQueue()) return 0
         val ids = valid.map { java.util.UUID.randomUUID().toString() }
@@ -398,7 +453,9 @@ object YtmWebPlayback {
         if (!ensureQueue()) return 0
         autoplay.cancel(); radioLoading = false; radioFailed = false; waitingForRadio = false
         val kept = list.zip(queueIds).drop(index + 1).filter { it.second in manual }
-        val fresh = com.music.spotui.data.entity.freshYtmRecommendations(uri(picked!!), kept.map { it.first }, songs)
+        val fresh = if (sourceMode) com.music.spotui.extensions.AudioRoute.continuation(songs,
+            (listOfNotNull(picked) + kept.map { it.first }).map { it.spotifyTrackId })
+            else com.music.spotui.data.entity.freshYtmRecommendations(uri(picked!!), kept.map { it.first }, songs)
         list = list.take(index + 1) + kept.map { it.first } + fresh
         queueIds = queueIds.take(index + 1) + kept.map { it.second } + fresh.map { java.util.UUID.randomUUID().toString() }
         manual.retainAll(kept.map { it.second }.toSet())
@@ -452,6 +509,8 @@ object YtmWebPlayback {
         try { action() } catch (e: CancellationException) { throw e }
         catch (e: Exception) { AppLog.d("ytmusic command failed: ${e.javaClass.simpleName}") }
     }
+    suspend fun awaitStopped() { cleanup?.join() }
+
     fun stop() {
         if (!active) return
         SongPlayer.onYtmStopped()
@@ -466,6 +525,6 @@ object YtmWebPlayback {
         recovery?.cancel()
         control?.cancel()
         pendingPaused = null
-        cleanup = scope.launch { runCatching { page.setAudible(false); page.pause() } }
+        cleanup = scope.launch { runCatching { page.setAudible(false); page.pause() }; if (!YtmRuntime.available) YtmRuntime.host.unload() }
     }
 }

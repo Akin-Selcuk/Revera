@@ -103,7 +103,7 @@ object AudioRoute {
 }
 
 /** No extension gave audio for the song, or the address it gave was refused twice: Spotify plays it. */
-class NoAudioException(message: String, cause: Throwable? = null) : IOException(message, cause)
+open class NoAudioException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
  * The songs no extension had audio for, so they are not asked again for [keepMs] (a queue that
@@ -135,3 +135,6 @@ class AudioMisses(private val keepMs: Long = 60_000L, private val clock: () -> L
 
     private fun fresh(m: Miss) = clock() - m.at < keepMs
 }
+
+/** The native queue reached a built-in web source; the UI thread transfers the same queue. */
+class WebAudioRequired(val videoId: String) : NoAudioException("YouTube Music web playback required")

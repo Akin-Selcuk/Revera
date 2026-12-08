@@ -770,14 +770,19 @@ private fun ContextHeader(
             )
         }
         Spacer(Modifier.height(20.dp))
-        Text(
-            text = p.name,
-            style = Immersive.LargeTitle.copy(fontSize = 28.sp, lineHeight = 34.sp),
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = HeaderGutter),
-        )
+        val albumLogo = if (p.type == "album") com.music.spotui.ui.components.rememberPageArtwork(
+            app.myspoti.extensions.Artwork.ALBUM_LOGO, p.uri, p.name, p.ownerName) else null
+        com.music.spotui.ui.components.PageArtworkTitle(albumLogo, p.name, Modifier.padding(horizontal = HeaderGutter)) {
+            Text(
+                text = p.name,
+                style = Immersive.LargeTitle.copy(fontSize = 28.sp, lineHeight = 34.sp,
+                    fontFamily = if (p.type == "album") com.music.spotui.data.preferences.HeaderFontPref.family(com.music.spotui.data.preferences.HeaderFontPref.Kind.ALBUM) ?: Immersive.LargeTitle.fontFamily else null),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = HeaderGutter),
+            )
+        }
         if (p.description.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(

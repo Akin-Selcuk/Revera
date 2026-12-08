@@ -126,6 +126,8 @@ data class AudioStream(
     val transform: FileTransform? = null,
     /** Provider-scoped identity of the exact recording and playback timeline, stable across encodings. */
     val recordingId: String? = null,
+    /** App-owned web transport. Never accepted from extension JSON; no media URL or bytes to cache. */
+    val webVideoId: String? = null,
 ) {
     /** How long the app keeps this answer: [expiresInMs], at most [maxMs]. */
     fun keepMs(maxMs: Long): Long = expiresInMs?.coerceIn(0, maxMs) ?: maxMs

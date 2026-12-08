@@ -155,7 +155,7 @@ class ExtensionRuntime(
      * keep the older rule: any public host). Images of blocks are always held to the list.
      */
     private fun checkMedia(hook: Hook, json: String) {
-        val images = hook.action in Action.BLOCKS
+        val images = hook.action in Action.BLOCKS || hook == Hook.ARTWORK
         val sources = hook == Hook.AUDIO_SOURCE || hook == Hook.DOWNLOAD_SOURCE
         if (!images && !sources) return
         if (sources && manifest.media == null) return
@@ -179,7 +179,8 @@ class ExtensionRuntime(
                 }
             }
         }
-        walk(tree, null)
+        if (hook == Hook.ARTWORK) Artwork.parse(json)?.let(::verify)
+        else walk(tree, null)
     }
 
     private val listening: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -366,6 +367,11 @@ class ExtensionRuntime(
             host.notify(id, str(a, 0).take(200)); null
         }
         def("refresh", 1) { a ->
+            if (str(a, 0) == "artwork") {
+                need(Action.ARTWORK_PROVIDE)
+                host.refresh(id, "artwork")
+                return@def null
+            }
             val surface = Surface.entries.firstOrNull { it.key == str(a, 0) || it.key.substringBefore('.') == str(a, 0) }
                 ?: throw error("ui.refresh: unknown place \"${str(a, 0)}\" (${Surface.entries.joinToString { it.key.substringBefore('.') }.split(", ").distinct().joinToString()})")
             need(surface.action)

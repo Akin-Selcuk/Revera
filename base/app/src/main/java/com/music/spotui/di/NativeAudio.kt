@@ -22,11 +22,15 @@ import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.host.android.NativeTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -307,30 +311,37 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 // taps in the same burst would each ask for another transfer and wait for it,
                 // keeping the screen on the last song while nothing moved (reported 1.0.9/1.0.10).
                 var coldStep = false
-                while (!coldStep) {
+                while (on && !coldStep) {
                     val delta = collectSteps()
                     if (delta == 0) break
                     if (delta > 0) {
+                        val from = engine?.now?.value?.uri
                         if (delta > 1) {
                             val jumped = try {
-                                foreground()
-                                val e = ready()
-                                val player = MyspotiRuntime.spotify.player
-                                val sent = e.now.value != null && (
-                                    e.jumpForward(delta) { forwardQueue(player.queue.value) } ||
-                                        run {
-                                            val queue = try {
-                                                kotlinx.coroutines.withTimeoutOrNull(800L) { player.readQueue() }
-                                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                                throw e
-                                            } catch (_: Exception) {
-                                                null
+                                withTimeout(STEP_TIMEOUT_MS) {
+                                    foreground()
+                                    val e = ready()
+                                    val player = MyspotiRuntime.spotify.player
+                                    val sent = e.now.value != null && (
+                                        e.jumpForward(delta) { forwardQueue(player.queue.value) } ||
+                                            run {
+                                                val queue = try {
+                                                    kotlinx.coroutines.withTimeoutOrNull(800L) { player.readQueue() }
+                                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                                    throw e
+                                                } catch (_: Exception) {
+                                                    null
+                                                }
+                                                queue != null && engine === e && e.jumpForward(delta) { forwardQueue(queue) }
                                             }
-                                            queue != null && engine === e && e.jumpForward(delta) { forwardQueue(queue) }
-                                        }
-                                    )
-                                if (sent) log("next burst: sent one jump for $delta steps")
-                                sent
+                                        )
+                                    if (sent) log("next burst: sent one jump for $delta steps")
+                                    sent
+                                }
+                            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                                log("next burst timed out: ${e.message}")
+                                // It may already have reached Spotify; do not send the same burst twice.
+                                true
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (e: Exception) {
@@ -338,12 +349,14 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                                 log("next burst failed: ${e.message}")
                                 true
                             }
-                            if (jumped) continue
+                            if (jumped) {
+                                watchSkip(from, commandAtMs)
+                                continue
+                            }
                             log("next burst: no verified target for $delta steps, using normal Next")
                         }
-                        val from = engine?.now?.value?.uri
                         repeat(delta) {
-                            if (coldStep) return@repeat
+                            if (coldStep || !on) return@repeat
                             commandAtMs = System.currentTimeMillis()
                             // A step that never answers (the engine hung, a lock held) used to keep
                             // this drain "running" for ever, so every later tap only queued: a skip
@@ -362,20 +375,22 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                         if (!coldStep) watchSkip(from, commandAtMs)
                     } else {
                         repeat(-delta) {
-                            if (coldStep) return@repeat
+                            if (coldStep || !on) return@repeat
                             commandAtMs = System.currentTimeMillis()
                             runCatching {
-                                foreground()
-                                val e = ready()
-                                if (ensureActiveSession(e)) e.previous() else {
-                                    SongPlayer.playColdStepFromNative(forward = false)
-                                    coldStep = true
+                                withTimeout(STEP_TIMEOUT_MS) {
+                                    foreground()
+                                    val e = ready()
+                                    if (ensureActiveSession(e)) e.previous() else {
+                                        SongPlayer.playColdStepFromNative(forward = false)
+                                        coldStep = true
+                                    }
                                 }
                             }.onFailure { log("previous failed: ${it.message}") }
                         }
                     }
                 }
-                if (coldStep) queuedSteps.set(0)
+                if (coldStep || !on) queuedSteps.set(0)
             } finally {
                 drainingSteps.set(false)
                 if (queuedSteps.get() != 0) drainSteps()
@@ -417,7 +432,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     }
 
     private fun skipStuck(from: String, at: Long): Boolean {
-        if (commandAtMs != at || skipInFlight || lastPauseAt > at || mirrors) return false
+        if (!on || commandAtMs != at || skipInFlight || lastPauseAt > at || mirrors) return false
         val now = engine?.now?.value ?: return true
         return now.uri == from
     }
@@ -434,7 +449,8 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
-    private var engine: NativeEngine? = null
+    @Volatile private var engine: NativeEngine? = null
+    private var engineObservers: Job? = null
     @Volatile private var player: Media3DrmPlayer? = null
 
     internal fun refreshAudioFocus() { player?.refreshAudioFocus() }
@@ -503,6 +519,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     private suspend fun started(context: Context, forceL3: Boolean): NativeEngine = lock.withLock {
         engine?.let { return it }
         val spotify = MyspotiRuntime.spotify
+        val config = NativeTokens.config(spotify.http)
         val chromium = ChromiumHttp(context).also { http = it }
         val logged = LoggedHttp(chromium)
         val p = Media3DrmPlayer(context, chromium, log = ::log, forceL3 = forceL3,
@@ -510,13 +527,22 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             player = it
             it.refreshAudioFocus()
         }
-        val config = NativeTokens.config(spotify.http)
         val e = NativeEngine(logged, NativeTokens(spotify.http), OkHttpWebSockets(MyspotiRuntime.apiHttp), Observed(p), AndroidEnvironment, config, scope)
+        val observers = SupervisorJob(scope.coroutineContext[Job])
+        val observerScope = CoroutineScope(scope.coroutineContext + observers)
+        engine = e
+        engineObservers = observers
         // A pause the player made itself (focus lost, headphones out) becomes a pause command, so
         // the account's state follows and the engine reports it when the push comes back.
-        p.onPlayerPause = { why -> log("player paused itself: $why"); scope.launch { runCatching { e.pause() } } }
-        scope.launch {
+        p.onPlayerPause = { why ->
+            if (engine === e) {
+                log("player paused itself: $why")
+                observerScope.launch { runCatching { e.pause() } }
+            }
+        }
+        observerScope.launch {
             e.now.collect { n ->
+                if (engine !== e) return@collect
                 if (n != null && n.uri.startsWith("spotify:") && n.durationMs > 0) {
                     val at = System.currentTimeMillis()
                     if (n.playing) {
@@ -528,8 +554,9 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 }
             }
         }
-        scope.launch {
+        observerScope.launch {
             e.events.collect { ev ->
+                if (engine !== e) return@collect
                 lastEvent = ev.toString().take(120)
                 log("event $ev")
                 if (ev is EngineEvent.Failure || ev is EngineEvent.Unauthorized) log("attention: $ev")
@@ -627,10 +654,15 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             }
         }
         log("starting: widevine ${WidevineInfo.summary}, ${config.deviceName}, app ${config.appVersion}")
-        e.start()
+        try {
+            e.start()
+        } catch (t: Throwable) {
+            engine = null; player = null; engineObservers = null
+            dispose(e, p, observers)
+            throw t
+        }
         rememberDevice(e.deviceId, e.spclient)
         log("registered ${e.deviceId.take(8)}… on ${e.spclient.substringAfter("://")}, http ${chromium.status}")
-        engine = e
         _current.value = e
         e
     }
@@ -640,23 +672,36 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             lock.withLock {
                 if (engine !== e) return@withLock
                 log("the dealer closed: the engine leaves the account until its next use")
-                runCatching { e.close() }
-                player?.release()
+                val oldPlayer = player
+                val oldObservers = engineObservers
                 engine = null; player = null; _current.value = null
+                engineObservers = null
+                dispose(e, oldPlayer, oldObservers)
             }
             deregisterPreviousDevice()
         }
     }
 
     private suspend fun stop() = lock.withLock {
-        val stoppedId = engine?.deviceId
-        engine?.let { runCatching { it.close() }.onFailure { t -> log("close failed: ${t.message}") } }
-        player?.release()
+        val stopped = engine
+        val stoppedId = stopped?.deviceId
+        val oldPlayer = player
+        val oldObservers = engineObservers
         engine = null
         player = null
+        engineObservers = null
         _current.value = null
+        dispose(stopped, oldPlayer, oldObservers)
         if (stoppedId != null) clearRememberedDevice(stoppedId)
         log("stopped")
+    }
+
+    /** Local audio stops immediately; a dead network cannot hold the next engine behind close(). */
+    private suspend fun dispose(e: NativeEngine?, p: Media3DrmPlayer?, observers: Job?): Unit = withContext(NonCancellable) {
+        observers?.cancel()
+        p?.release()
+        if (e != null) runCatching { withTimeout(3_000L) { e.close() } }
+            .onFailure { log("close failed or timed out: ${it.message}") }
     }
 
     /** The player as the engine sees it, plus the time from the command to the first audio. */

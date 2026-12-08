@@ -177,6 +177,30 @@ fun SettingsScreen(navController: NavController) {
             val session by com.music.spotui.extensions.Extensions.sessionSource.collectAsStateWithLifecycle()
             if (tab == 0) {
             Section(R.string.settings_section_playback)
+            OptionRow(
+                label = stringResource(R.string.volume_pause_zero_title),
+                detail = stringResource(R.string.volume_pause_zero_detail),
+                checked = com.music.spotui.di.VolumePlayback.pauseAtZero,
+                onChecked = { com.music.spotui.di.VolumePlayback.setPause(it) },
+            )
+            OptionRow(
+                label = stringResource(R.string.volume_resume_positive_title),
+                detail = stringResource(R.string.volume_resume_positive_detail),
+                checked = com.music.spotui.di.VolumePlayback.resumeAboveZero,
+                onChecked = { com.music.spotui.di.VolumePlayback.setResume(it) },
+            )
+            OptionRow(
+                label = stringResource(R.string.lossless_wifi_only_title),
+                detail = stringResource(R.string.lossless_wifi_only_detail),
+                checked = com.music.spotui.data.preferences.LosslessWifiPref.on,
+                onChecked = { com.music.spotui.data.preferences.LosslessWifiPref.set(ctx, it) },
+            )
+            OptionRow(
+                label = stringResource(R.string.wait_extensions_title),
+                detail = stringResource(R.string.wait_extensions_detail),
+                checked = com.music.spotui.data.preferences.ExtensionStartupPref.waitForExtensions,
+                onChecked = { com.music.spotui.data.preferences.ExtensionStartupPref.set(ctx, it) },
+            )
             // An extension above Spotify: its settings, and Spotify's quality (kept, still used for what Spotify plays) leaves.
             val ext = remember(registry, session) { com.music.spotui.extensions.Extensions.sectionPlacement(app.myspoti.extensions.SettingSection.PLAYBACK) }
             ext?.let { ExtensionSectionSettings(it) }
@@ -536,6 +560,7 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.AppFontPref.system,
                 onChecked = { com.music.spotui.data.preferences.AppFontPref.set(ctx, it) },
             )
+            com.music.spotui.ui.components.HeaderFontControls(AppText, AppMuted)
             LookRow()
             WallpaperLink(onOpen = { sub = SUB_WALLPAPER })
             ThemesLink(onOpen = { sub = SUB_THEMES })
@@ -670,7 +695,7 @@ private fun ExtensionSettingsRows(navController: NavController) {
 private fun SourcesBlock(action: app.myspoti.extensions.Action, navController: NavController) {
     val registry by com.music.spotui.extensions.Extensions.registry.collectAsStateWithLifecycle()
     val audio = action == app.myspoti.extensions.Action.AUDIO_SOURCE
-    if (remember(registry) { com.music.spotui.extensions.Extensions.sources(action).isEmpty() }) return
+    if (!audio && remember(registry, action) { com.music.spotui.extensions.Extensions.sources(action).isEmpty() }) return
     Section(if (audio) R.string.sources_audio_title else R.string.sources_download_title)
     SourceOrderList(action, withAccount = audio, look = SourceLook.Classic, onOpen = { navController.navigate(installedRoute(it)) })
     Text(stringResource(if (audio) R.string.sources_audio_footer else R.string.sources_download_footer), color = AppMuted, fontSize = 12.sp,

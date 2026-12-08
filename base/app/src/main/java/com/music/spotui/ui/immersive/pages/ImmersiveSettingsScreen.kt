@@ -300,7 +300,7 @@ private val ImmersiveSourceLook = com.music.spotui.ui.screens.SourceLook(
 
 /** The order a source action asks extensions in, as a card ([com.music.spotui.ui.screens.SourceOrderList]); nothing without any such extension. */
 private fun androidx.compose.foundation.lazy.LazyListScope.sourcesGroup(action: app.myspoti.extensions.Action, navController: NavController) {
-    if (com.music.spotui.extensions.Extensions.sources(action).isEmpty()) return
+    if (action != app.myspoti.extensions.Action.AUDIO_SOURCE && com.music.spotui.extensions.Extensions.sources(action).isEmpty()) return
     val audio = action == app.myspoti.extensions.Action.AUDIO_SOURCE
     immersiveGroup("sources:${action.key}",
         headerRes = if (audio) R.string.sources_audio_title else R.string.sources_download_title,
@@ -315,7 +315,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.sourcesGroup(action: 
 
 /** Where the order of [action] is now: one row, with that order in a line, to the Sources page. */
 private fun androidx.compose.foundation.lazy.LazyListScope.sourcesLink(action: app.myspoti.extensions.Action, open: (SettingsPage) -> Unit) {
-    if (com.music.spotui.extensions.Extensions.sources(action).isEmpty()) return
+    if (action != app.myspoti.extensions.Action.AUDIO_SOURCE && com.music.spotui.extensions.Extensions.sources(action).isEmpty()) return
     immersiveGroup("sources-link:${action.key}") {
         row {
             ImmersiveGroupRow(
@@ -355,6 +355,44 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
         }
     }
     ImmersivePage(title = stringResource(R.string.settings_section_playback), onBack = back) {
+        immersiveGroup("volume_playback") {
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.volume_pause_zero_title),
+                    detail = stringResource(R.string.volume_pause_zero_detail),
+                    checked = com.music.spotui.di.VolumePlayback.pauseAtZero,
+                    onChecked = { com.music.spotui.di.VolumePlayback.setPause(it) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.volume_resume_positive_title),
+                    detail = stringResource(R.string.volume_resume_positive_detail),
+                    checked = com.music.spotui.di.VolumePlayback.resumeAboveZero,
+                    onChecked = { com.music.spotui.di.VolumePlayback.setResume(it) },
+                )
+            }
+        }
+        immersiveGroup("lossless_wifi") {
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.lossless_wifi_only_title),
+                    checked = com.music.spotui.data.preferences.LosslessWifiPref.on,
+                    onChecked = { com.music.spotui.data.preferences.LosslessWifiPref.set(ctx, it) },
+                    detail = stringResource(R.string.lossless_wifi_only_detail),
+                )
+            }
+        }
+        immersiveGroup("wait_extensions") {
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.wait_extensions_title),
+                    checked = com.music.spotui.data.preferences.ExtensionStartupPref.waitForExtensions,
+                    onChecked = { com.music.spotui.data.preferences.ExtensionStartupPref.set(ctx, it) },
+                    detail = stringResource(R.string.wait_extensions_detail),
+                )
+            }
+        }
         if (ext != null && extHeader != null) extensionSectionGroup(ext, extHeader)
         if (ext?.hidesAppQuality != true) immersiveGroup("quality", footerRes = R.string.quality_streaming_detail) {
             row { ImmersiveGroupRow(stringResource(R.string.quality_streaming_wifi_title), value = stringResource(label(wifi)), chevron = true, onClick = { open(SettingsPage.StreamingWifi) }) }
@@ -1045,6 +1083,7 @@ private fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
                     chevron = true, onClick = { open(SettingsPage.Themes) },
                 )
             }
+            row { com.music.spotui.ui.components.HeaderFontControls(Immersive.Text, Immersive.TextSecondary) }
             // Material You is the Classic look's: this look's colours come from the playing cover.
             if (look == com.music.spotui.data.preferences.Look.CLASSIC && com.music.spotui.data.preferences.DynamicColorPref.available) row {
                 ImmersiveSwitchRow(stringResource(R.string.settings_dynamic_color_title), checked = com.music.spotui.data.preferences.DynamicColorPref.on,

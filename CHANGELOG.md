@@ -4,6 +4,8 @@ Each release on GitHub shows its section below. The app shows it too when it off
 
 ## Unreleased
 
+- **Lossless only on Wi-Fi**: an optional playback switch in Classic and Immersive limits extension streaming to known compressed formats outside Wi-Fi, with Spotify fallback. Cached answers are checked again and the active extension stream is reopened when Wi-Fi disconnects. Local downloads are unaffected.
+
 - **Playback diagnostics**: exported reports include native engine state, pending skips and its last 400 in-memory log entries, passed through the report's existing masking.
 
 - **Search crash on Android 10–12L and TV**: metadata catalogue queries now use the compatible UTF-8 URL encoder. The previous Java overload only exists on Android 13+, causing `NoSuchMethodError` when searching on older devices.

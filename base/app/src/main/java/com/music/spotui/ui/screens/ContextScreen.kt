@@ -893,7 +893,12 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                 }
                 val details: @Composable () -> Unit = {
                     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        com.music.spotui.ui.components.FitText(p.name, fontSize = 26.sp, minSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                        val albumLogo = if (p.type == "album") com.music.spotui.ui.components.rememberPageArtwork(
+                            app.myspoti.extensions.Artwork.ALBUM_LOGO, p.uri, p.name, p.ownerName) else null
+                        com.music.spotui.ui.components.PageArtworkTitle(albumLogo, p.name) {
+                            com.music.spotui.ui.components.FitText(p.name, fontSize = 26.sp, minSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2,
+                                fontFamily = if (p.type == "album") com.music.spotui.data.preferences.HeaderFontPref.family(com.music.spotui.data.preferences.HeaderFontPref.Kind.ALBUM) else null)
+                        }
                         if (p.description.isNotBlank()) {
                             Spacer(Modifier.height(8.dp))
                             Text(com.music.spotui.ui.components.rememberLinkedText(p.description, com.music.spotui.ui.theme.AppAccent), color = AppText.copy(alpha = 0.7f), fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
