@@ -17,6 +17,10 @@ val lineageFile = rootProject.file("keystore/${keystoreProperties.getProperty("l
 
 // -PautomixLab: a test app with its own data, installed alongside every regular/dev build.
 val automixLab = findProperty("automixLab") != null
+// Lyric-mining fork (personal build, see FORK-MINING.md): its own app id so it installs beside
+// Revera, and no in-app updates (Revera's updates would not be this fork). -PreveraUpstream builds
+// Revera itself again.
+val miningFork = !automixLab && findProperty("reveraUpstream") == null
 
 
 /** The ABIs a release has an APK for, and how they are named in it (UpdateChecker reads the same names). */
@@ -49,8 +53,8 @@ android {
     // "-beta" as in UpdateChecker.isBeta, one predicate for the app id, the label and the log stripping.
     val beta = findProperty("appVersionName") == null || version.contains("-beta")
     defaultConfig {
-        applicationId = if (automixLab) "app.revera.automixlab" else "app.revera.dev"
-        manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else "Revera"
+        applicationId = if (automixLab) "app.revera.automixlab" else if (miningFork) "app.revera.dev.mining" else "app.revera.dev"
+        manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else if (miningFork) "Revera Mining" else "Revera"
         // The adb command line (com.music.spotui.cli): betas and debug builds only.
         manifestPlaceholders["cliEnabled"] = beta.toString()
         minSdk = 29
@@ -58,7 +62,7 @@ android {
         // CI release builds pass the tag's version (-PappVersionName / -PappVersionCode).
         versionCode = rootProject.extra["reveraVersionCode"] as Int
         versionName = version
-        buildConfigField("String", "UPDATE_BASE_URL", "\"${if (automixLab) "" else "https://dl.caruno.wtf:8443"}\"")
+        buildConfigField("String", "UPDATE_BASE_URL", "\"${if (automixLab || miningFork) "" else "https://dl.caruno.wtf:8443"}\"")
         buildConfigField("String", "PROJECT_URL", "\"$projectUrl\"")
         buildConfigField("String", "APK_NAME", "\"$APK_NAME\"")
         val badgeServerUrl = (findProperty("badgeServerUrl") as String?) ?: System.getenv("MYSPOTI_BADGE_SERVER_URL") ?: "https://gta.caruno.wtf:8788"
@@ -118,7 +122,7 @@ android {
         debug {
             // Same package and signing lineage as released betas, so updates keep their data.
             versionNameSuffix = "+${rootProject.extra["reveraGitCommit"]}"
-            manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else "Revera dev"
+            manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else if (miningFork) "Revera Mining" else "Revera dev"
             manifestPlaceholders["cliEnabled"] = "true"
         }
         release {
